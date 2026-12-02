@@ -32,6 +32,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +72,7 @@ fun LibraryScreen(
     val listView by viewModel.listView.collectAsStateWithLifecycle()
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
     val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val tabTitles = viewModel.tabTitles
     val isMusic = viewModel.kind == LibraryKind.MUSIC
     val canMakePlaylistFromSelection = isMusic && selectedTab < 2
@@ -182,6 +184,11 @@ fun LibraryScreen(
             // through one composable slot and share a single LazyGrid/List state,
             // so Albums inherits Artists' scroll offset (and vice versa).
             val tabStateHolder = rememberSaveableStateHolder()
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { viewModel.refreshTab(selectedTab) },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             tabStateHolder.SaveableStateProvider(key = "library_tab_$selectedTab") {
                 StateContent(tabState) { items ->
                     val onClick = { item: LibraryItem ->
@@ -202,6 +209,7 @@ fun LibraryScreen(
                         CardGrid(items, placeholderBook, onClick, selection, onPlay)
                     }
                 }
+            }
             }
         }
     }

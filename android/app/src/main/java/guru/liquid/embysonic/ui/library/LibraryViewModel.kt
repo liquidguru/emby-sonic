@@ -127,6 +127,42 @@ class LibraryViewModel @Inject constructor(
         onResult = { tab -> _state.update { it.copy(genres = tab) } },
     )
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    /**
+     * Pull-to-refresh: refetch the tab from Emby, bypassing the cache. The lists
+     * otherwise revalidate once per app start, so music added meanwhile (e.g. the
+     * phone's YouTube downloads) didn't appear until a restart. Keeps the current
+     * list on screen while it loads, and keeps it if the refresh fails.
+     */
+    fun refreshTab(index: Int) {
+        if (_refreshing.value) return
+        val audiobooks = kind == LibraryKind.AUDIOBOOKS
+        val fetch: suspend () -> List<LibraryItem> = when (index) {
+            0 -> { -> if (audiobooks) repository.authors(libraryId, forceRefresh = true) else repository.artists(libraryId, forceRefresh = true) }
+            1 -> { -> if (audiobooks) repository.books(parentId = libraryId, forceRefresh = true) else repository.albums(libraryId, forceRefresh = true) }
+            else -> if (audiobooks) return else { -> repository.genres(libraryId, forceRefresh = true) }
+        }
+        val apply: (TabState) -> Unit = { tab ->
+            _state.update {
+                when (index) {
+                    0 -> it.copy(artists = tab)
+                    1 -> it.copy(albums = tab)
+                    else -> it.copy(genres = tab)
+                }
+            }
+        }
+        _refreshing.value = true
+        viewModelScope.launch {
+            runCatching { fetch() }.fold(
+                onSuccess = { apply(TabState.Data(it)) },
+                onFailure = { _messages.send("Couldn't refresh: ${it.message}") },
+            )
+            _refreshing.value = false
+        }
+    }
+
     /**
      * Stale-while-revalidate: show the cached list instantly (persisted across app
      * restarts), then refresh once per session in the background and update. Falls
