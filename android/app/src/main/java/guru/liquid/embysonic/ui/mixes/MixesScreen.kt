@@ -38,6 +38,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
@@ -181,6 +182,7 @@ fun MixesScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaylistsTab(
     viewModel: PlaylistsViewModel,
@@ -188,10 +190,19 @@ private fun PlaylistsTab(
     onOpenItem: (itemId: String, title: String, detailKind: DetailKind) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     val deleteTarget = (state as? guru.liquid.embysonic.ui.library.TabState.Data)
         ?.items?.firstOrNull { it.id == deleteTargetId }
 
+    // Quietly pick up new playlists whenever the tab is shown again.
+    LaunchedEffect(Unit) { viewModel.refresh(showIndicator = false) }
+
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = { viewModel.refresh() },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     StateContent(state) { items ->
         val onClick = { item: LibraryItem ->
             onOpenItem(item.id, item.title, DetailKind.PLAYLIST_TRACKS)
@@ -204,6 +215,7 @@ private fun PlaylistsTab(
         } else {
             CardGrid(items, placeholderBook = false, onItemClick = onClick, onPlayItem = onPlay, onDeleteItem = onDelete)
         }
+    }
     }
 
     if (deleteTarget != null) {

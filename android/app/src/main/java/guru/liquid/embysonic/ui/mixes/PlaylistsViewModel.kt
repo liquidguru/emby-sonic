@@ -113,6 +113,33 @@ class PlaylistsViewModel @Inject constructor(
         }
     }
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    /**
+     * Reload the playlists without blanking the list, for pull-to-refresh and for
+     * coming back to the tab. The list used to load only once per app start, so a
+     * playlist made meanwhile (in Emby, the web app, or by a server-side job) never
+     * appeared until the app was restarted. A failed refresh keeps what is shown.
+     */
+    fun refresh(showIndicator: Boolean = true) {
+        if (_refreshing.value) return
+        if (_state.value !is TabState.Data) {
+            // Still loading or failed: a pull retries; the silent on-show refresh
+            // leaves the first load alone instead of starting a second one.
+            if (showIndicator && _state.value !is TabState.Loading) load()
+            return
+        }
+        if (showIndicator) _refreshing.value = true
+        viewModelScope.launch {
+            runCatching { repository.playlists() }.fold(
+                onSuccess = { _state.value = TabState.Data(it) },
+                onFailure = { if (showIndicator) _messages.send("Couldn't refresh playlists: ${it.message}") },
+            )
+            _refreshing.value = false
+        }
+    }
+
     fun playPlaylist(item: LibraryItem) {
         viewModelScope.launch {
             runCatching { repository.playableItems(item.id, guru.liquid.embysonic.data.emby.DetailKind.PLAYLIST_TRACKS) }.fold(
