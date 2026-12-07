@@ -185,6 +185,9 @@ class SettingsViewModel @Inject constructor(
 
     fun logout() {
         viewModelScope.launch {
+            // Another account must not be offered this one's queue.
+            playback.stopPlayback()
+            playback.forgetSession()
             authRepository.logout()
             _state.update { it.copy(loggedOut = true) }
         }

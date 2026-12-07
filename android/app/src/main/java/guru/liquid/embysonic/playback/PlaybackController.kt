@@ -69,6 +69,7 @@ import guru.liquid.embysonic.data.session.PlaybackSessionStore
 import guru.liquid.embysonic.data.settings.SettingsRepository
 import guru.liquid.embysonic.data.settings.ThemeChoice
 import guru.liquid.embysonic.widget.NowPlayingWidget
+import guru.liquid.embysonic.widget.WidgetPalettes
 import guru.liquid.embysonic.widget.WidgetTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -289,6 +290,9 @@ class PlaybackController @Inject constructor(
     // widget/app can resume. Joined before acting on a cold widget command.
     private var restoreJob: Job? = null
     private var lastSessionPersistMs: Long = 0L
+    // The session as last saved, so the widget can show it straight after a Stop
+    // without racing the disk write.
+    private var lastSavedSession: PersistedSession? = null
     private var lastServiceStartMs: Long = 0L
     private var streamOffsetsByIndex: MutableMap<Int, Long> = mutableMapOf()
     private var playSessionIdsByIndex: MutableMap<Int, String> = mutableMapOf()
@@ -740,7 +744,11 @@ class PlaybackController @Inject constructor(
                     // app process when progress-only partial updates become the
                     // latest host state; the URI payload is cheap enough to
                     // reassert on every widget tick.
-                    NowPlayingWidget.render(context, snapshot, lastWidgetArtUri, palettes)
+                    if (snapshot.hasContent) {
+                        NowPlayingWidget.render(context, snapshot, lastWidgetArtUri, palettes)
+                    } else {
+                        renderSavedSession(palettes)
+                    }
                 }
         }
     }
@@ -750,6 +758,39 @@ class PlaybackController @Inject constructor(
         val snapshot = NowPlayingWidget.snapshotFrom(state.value)
         val art = if (snapshot.imageUrl == lastWidgetArtUrl) lastWidgetArtUri else null
         val palettes = WidgetTheme.palettesFor(context, settings.snapshot().themeChoice)
+        if (snapshot.hasContent) {
+            NowPlayingWidget.render(context, snapshot, art, palettes)
+        } else {
+            scope.launch { renderSavedSession(palettes) }
+        }
+    }
+
+    /** Nothing loaded: show the saved session, paused, or the empty widget. */
+    private suspend fun renderSavedSession(palettes: WidgetPalettes) {
+        val saved = lastSavedSession ?: runCatching { sessionStore.load() }.getOrNull()
+        val track = saved?.tracks?.getOrNull(saved.currentIndex)?.toPlaybackTrack()
+        val empty = NowPlayingWidget.snapshotFrom(state.value)
+        if (empty.hasContent) return   // a queue arrived while we were reading
+        val snapshot = if (saved == null || track == null) {
+            empty
+        } else {
+            empty.copy(
+                hasContent = true,
+                title = track.title,
+                artist = track.artist?.takeIf { it.isNotBlank() } ?: track.album.orEmpty(),
+                imageUrl = track.imageUrl,
+                isPlaying = false,
+                hasPrevious = saved.currentIndex > 0,
+                hasNext = saved.currentIndex < saved.tracks.lastIndex,
+                positionSec = (saved.positionMs / 1000L).coerceAtLeast(0),
+                durationSec = ((track.durationMs ?: 0L) / 1000L).coerceAtLeast(0),
+            )
+        }
+        val art = snapshot.imageUrl?.let { url ->
+            if (url == lastWidgetArtUrl) lastWidgetArtUri else loadWidgetArt(url)
+        }
+        lastWidgetArtUrl = snapshot.imageUrl
+        lastWidgetArtUri = art
         NowPlayingWidget.render(context, snapshot, art, palettes)
     }
 
@@ -947,10 +988,9 @@ class PlaybackController @Inject constructor(
      */
     private fun persistSession(throttle: Boolean = false) {
         val tracks = queue
-        if (tracks.isEmpty()) {
-            scope.launch { runCatching { sessionStore.clear() } }
-            return
-        }
+        // An empty queue (after Stop) keeps the saved session, so the widget and
+        // Android Auto can carry on from it. Only [forgetSession] removes it.
+        if (tracks.isEmpty()) return
         val now = SystemClock.elapsedRealtime()
         if (throttle && now - lastSessionPersistMs < SESSION_PERSIST_THROTTLE_MS) return
         lastSessionPersistMs = now
@@ -964,6 +1004,7 @@ class PlaybackController @Inject constructor(
             guestDjEnabled = guestDjEnabled,
             artistMixArtists = artistMixArtists,
         )
+        lastSavedSession = session
         scope.launch { runCatching { sessionStore.save(session) } }
     }
 
@@ -1001,7 +1042,16 @@ class PlaybackController @Inject constructor(
             }
             .toMap()
             .toMutableMap()
-        val resumePosition = tracks.getOrNull(startIndex)?.playerStartPosition(startIndex) ?: 0
+        // Music normally ignores stored positions (see resumePositionForPlayback),
+        // because Emby's are often stale. This one is our own, saved where the user
+        // stopped, so carry on from it, unless the song was all but over.
+        val current = tracks[startIndex]
+        val savedMs = saved.positionMs.coerceAtLeast(0L)
+        val resumePosition = when {
+            current.isLongForm -> current.playerStartPosition(startIndex)
+            current.durationMs?.let { savedMs < it - RESUME_END_PADDING_MS } != false -> savedMs
+            else -> 0L
+        }
         refreshHeaders()
         activePlayerRef.setMediaItems(activeMediaItems(), startIndex, resumePosition)
         applyPlaybackSpeed(startIndex)
@@ -1089,6 +1139,8 @@ class PlaybackController @Inject constructor(
         awaitRestore()
         if (queue.isEmpty()) runCatching { restoreSession() }
         if (queue.isEmpty()) return false
+        // A restored queue is set but not prepared, and play() alone won't start it.
+        if (activePlayerRef.playbackState == Player.STATE_IDLE) activePlayerRef.prepare()
         playActive()
         publishState()
         return true
@@ -1104,12 +1156,27 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    /** Drop the saved session (sign-out): nothing to resume, widget clears. */
+    fun forgetSession() {
+        lastSavedSession = null
+        scope.launch {
+            runCatching { sessionStore.clear() }
+            refreshWidget()
+        }
+    }
+
+    /** Bring the saved session back if there's no queue (after a Stop or a kill). */
+    private suspend fun ensureQueue() {
+        awaitRestore()
+        if (queue.isEmpty()) runCatching { restoreSession() }
+    }
+
     fun togglePlayPause() {
         if (queue.isEmpty()) {
             // Cold widget tap after a process kill: wait for the restore, then
             // resume — or open the app if there's genuinely nothing to resume.
             scope.launch {
-                awaitRestore()
+                ensureQueue()
                 if (queue.isEmpty()) openApp() else doTogglePlayPause()
             }
             return
@@ -1148,18 +1215,23 @@ class PlaybackController @Inject constructor(
 
     fun stopPlayback() {
         cancelCrossfade()
+        // Save where we are before tearing down: Stop (and swiping the mini player
+        // away) keeps the session so it can be resumed.
+        persistSession()
         // Stopping (closing Now Playing / mini-bar) forgets a music track's
         // position so it starts fresh next time — reportStopped never persists
         // a music position. Audiobooks keep their resume point.
         reportStopped(lastReportedState)
         lastReportedState = PlaybackUiState()
+        // Emptied before the players are stopped, so nothing their callbacks do can
+        // overwrite the saved position with that of a cleared player.
+        queue = emptyList()
         activePlayerRef.stop()
         activePlayerRef.clearMediaItems()
         if (activePlayerRef !== player) {
             player.stop()
             player.clearMediaItems()
         }
-        queue = emptyList()
         queueShuffled = false
         streamOffsetsByIndex.clear()
         prefetchJob?.cancel()
@@ -1169,8 +1241,6 @@ class PlaybackController @Inject constructor(
         artistMixArtists = emptyList()
         clearSleepTimer()
         lastStartedItemId = null
-        // Explicit Stop forgets the session: nothing to resume, widget clears.
-        scope.launch { runCatching { sessionStore.clear() } }
         // Release the controller first; a live binding would keep the service
         // alive past stopService and leave a stale notification behind.
         releaseNotificationController()
@@ -1243,7 +1313,7 @@ class PlaybackController @Inject constructor(
 
     fun skipPrevious() {
         if (queue.isEmpty()) {
-            scope.launch { awaitRestore(); if (queue.isEmpty()) openApp() else skipPrevious() }
+            scope.launch { ensureQueue(); if (queue.isEmpty()) openApp() else skipPrevious() }
             return
         }
         val player = activePlayerRef
@@ -1256,7 +1326,7 @@ class PlaybackController @Inject constructor(
 
     fun skipNext() {
         if (queue.isEmpty()) {
-            scope.launch { awaitRestore(); if (queue.isEmpty()) openApp() else skipNext() }
+            scope.launch { ensureQueue(); if (queue.isEmpty()) openApp() else skipNext() }
             return
         }
         val player = activePlayerRef

@@ -294,7 +294,12 @@ class SonicPlaybackService : MediaLibraryService() {
             .setSessionCommand(SessionCommand(ACTION_REPEAT, Bundle.EMPTY))
             .setDisplayName("Repeat")
             .build()
-        return ImmutableList.of(shuffle, repeat)
+        // Last, so the two slots the phone notification shows stay as they were.
+        val stop = CommandButton.Builder(CommandButton.ICON_STOP)
+            .setSessionCommand(SessionCommand(ACTION_STOP, Bundle.EMPTY))
+            .setDisplayName("Stop")
+            .build()
+        return ImmutableList.of(shuffle, repeat, stop)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
@@ -321,6 +326,7 @@ class SonicPlaybackService : MediaLibraryService() {
             val commands = default.availableSessionCommands.buildUpon()
                 .add(SessionCommand(ACTION_SHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_REPEAT, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_STOP, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(commands)
@@ -338,6 +344,10 @@ class SonicPlaybackService : MediaLibraryService() {
             when (customCommand.customAction) {
                 ACTION_SHUFFLE -> playback.shuffleQueue()
                 ACTION_REPEAT -> playback.cycleRepeatMode()
+                ACTION_STOP -> {
+                    playback.stopPlayback()   // tears the service down, nothing to refresh
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
                 else -> return Futures.immediateFuture(
                     SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED),
                 )
@@ -1023,6 +1033,7 @@ class SonicPlaybackService : MediaLibraryService() {
         const val AUTO_RESUME_LIMIT = 50
         const val ACTION_SHUFFLE = "guru.liquid.embysonic.SHUFFLE"
         const val ACTION_REPEAT = "guru.liquid.embysonic.REPEAT"
+        const val ACTION_STOP = "guru.liquid.embysonic.STOP"
         const val TAG = "SonicPlaybackService"
 
         // How long to give Media3 to post its own media notification before the
