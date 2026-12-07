@@ -196,4 +196,7 @@ dependencies {
     // Phase 1 CastPlayer; the framework provides the Cast button + sessions.
     implementation(libs.media3.cast)
     implementation(libs.play.services.cast.framework)
+
+    // Messages to and from the watch app (:wear).
+    implementation(libs.play.services.wearable)
 }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- How the watch app finds a phone that has liquidWave. -->
+    <string-array name="android_wear_capabilities" translatable="false">
+        <item>liquidwave_phone</item>
+    </string-array>
+</resources>
