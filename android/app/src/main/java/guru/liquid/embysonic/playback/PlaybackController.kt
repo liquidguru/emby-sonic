@@ -1427,8 +1427,12 @@ class PlaybackController @Inject constructor(
         val currentIndex = player.currentMediaItemIndex.coerceAtLeast(0)
         val currentTrack = queue.getOrNull(currentIndex)
         val currentPlaybackSessionId = playSessionIdsByIndex[currentIndex]
+        val currentOffset = streamOffsetsByIndex[currentIndex]
         val currentPosition = player.currentPosition.coerceAtLeast(0)
         val wasPlaying = player.isPlaying
+        // The playing item can stay exactly where it is in the player (no reload,
+        // no gap) when it can just be moved to the front of the new order.
+        val keepCurrent = !isCasting && currentTrack != null && player.mediaItemCount == queue.size
         val shuffledTail = queue
             .filterNot { it.id == currentTrack?.id }
             .shuffled(Random(System.nanoTime()))
@@ -1452,13 +1456,20 @@ class PlaybackController @Inject constructor(
             }
             .toMap()
             .toMutableMap()
-        player.setMediaItems(
-            activeMediaItems(),
-            0,
-            currentPosition,
-        )
-        player.prepare()
-        if (wasPlaying) playActive() else player.pause()
+        if (keepCurrent) {
+            // Its stream is the one already open, so it keeps that stream's offset.
+            if (currentOffset != null) streamOffsetsByIndex[0] = currentOffset else streamOffsetsByIndex.remove(0)
+            player.moveMediaItem(currentIndex, 0)
+            player.replaceMediaItems(1, player.mediaItemCount, activeMediaItems().drop(1))
+        } else {
+            player.setMediaItems(
+                activeMediaItems(),
+                0,
+                currentPosition,
+            )
+            player.prepare()
+            if (wasPlaying) playActive() else player.pause()
+        }
         schedulePrefetch(0)
         publishState()
         persistSession()

@@ -272,15 +272,14 @@ class SonicPlaybackService : MediaLibraryService() {
 
     /**
      * The custom control-row buttons AA and the notification render beyond the
-     * native play/prev/next. Icons reflect the live state: shuffle on/off (a press
-     * reshuffles — [PlaybackController.shuffleQueue] is one-shot, not a toggle) and
-     * repeat off/all/one.
+     * native play/prev/next. Repeat's icon reflects the live state (off/all/one);
+     * shuffle is one-shot ([PlaybackController.shuffleQueue]), not a toggle.
      */
     private fun buildCustomLayout(): ImmutableList<CommandButton> {
         val s = playback.state.value
-        val shuffle = CommandButton.Builder(
-            if (s.shuffleEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF,
-        )
+        // One icon whatever the state: each press reshuffles, and Wear OS draws the
+        // button blank if its icon changes while the media controls are up.
+        val shuffle = CommandButton.Builder(CommandButton.ICON_SHUFFLE_ON)
             .setSessionCommand(SessionCommand(ACTION_SHUFFLE, Bundle.EMPTY))
             .setDisplayName("Shuffle")
             .build()
