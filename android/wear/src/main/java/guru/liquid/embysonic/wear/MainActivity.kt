@@ -7,17 +7,19 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
-import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
+import androidx.wear.compose.foundation.lazy.ScalingLazyListState
+import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
@@ -57,6 +59,9 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
     private var status by mutableStateOf<String?>(null)
     private var starting by mutableStateOf(false)
 
+    /** Scroll position of each open list, so going back lands where you were. */
+    private val listStates = mutableMapOf<String, ScalingLazyListState>()
+
     private val handler = Handler(Looper.getMainLooper())
     private val noAnswer = Runnable { fail("No answer from phone") }
 
@@ -66,14 +71,15 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
             MaterialTheme {
                 AppScaffold {
                     BackHandler(enabled = screens.size > 1 || status != null) { back() }
-                    val holder = rememberSaveableStateHolder()
                     val screen = screens.last()
                     val message = status
                     if (message != null) {
                         Notice(message, busy = starting)
                     } else {
-                        // Keyed per screen so going back keeps the scroll position.
-                        holder.SaveableStateProvider("${screens.size}:${screen.id}") { ScreenList(screen) }
+                        val place = "${screens.size}:${screen.id}"
+                        key(place) {
+                            ScreenList(screen, listStates.getOrPut(place) { ScalingLazyListState() })
+                        }
                     }
                 }
             }
@@ -81,10 +87,13 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
     }
 
     @androidx.compose.runtime.Composable
-    private fun ScreenList(screen: Screen) {
-        val listState = rememberTransformingLazyColumnState()
+    private fun ScreenList(screen: Screen, listState: ScalingLazyListState) {
         ScreenScaffold(scrollState = listState) { padding ->
-            TransformingLazyColumn(state = listState, contentPadding = padding) {
+            ScalingLazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = padding,
+            ) {
                 item { ListHeader { Text(screen.title) } }
                 val entries = screen.entries
                 when {
@@ -113,9 +122,13 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
 
     @androidx.compose.runtime.Composable
     private fun Notice(message: String, busy: Boolean) {
-        val listState = rememberTransformingLazyColumnState()
+        val listState = rememberScalingLazyListState()
         ScreenScaffold(scrollState = listState) { padding ->
-            TransformingLazyColumn(state = listState, contentPadding = padding) {
+            ScalingLazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = padding,
+            ) {
                 if (busy) item { CircularProgressIndicator() }
                 item { Text(message, Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
             }
@@ -155,6 +168,7 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
 
     private fun choose(entry: Entry) {
         if (entry.folder) {
+            listStates.remove("${screens.size + 1}:${entry.id}")   // a newly opened list starts at the top
             screens.add(Screen(entry.id, entry.title))
             load(entry.id)
         } else {
