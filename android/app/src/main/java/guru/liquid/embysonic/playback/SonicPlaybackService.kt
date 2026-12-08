@@ -431,7 +431,13 @@ class SonicPlaybackService : MediaLibraryService() {
                 val id = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId ?: mediaItems.firstOrNull()?.mediaId
                 if (id != null && playAutoItem(id)) {
                     val active = playback.activePlayerSnapshot()
-                    MediaSession.MediaItemsWithStartPosition(currentPlayerItems(), active.currentMediaItemIndex, C.TIME_UNSET)
+                    // Keep where playback was put (a resumed song or audiobook);
+                    // TIME_UNSET here restarted it from the beginning.
+                    MediaSession.MediaItemsWithStartPosition(
+                        currentPlayerItems(),
+                        active.currentMediaItemIndex,
+                        active.currentPosition.coerceAtLeast(0L),
+                    )
                 } else {
                     MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs)
                 }

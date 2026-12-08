@@ -1,49 +1,123 @@
 package guru.liquid.embysonic.wear
 
+import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
+import org.json.JSONObject
 
-/** Stage 1: find the phone, say hello, and ask it to carry on playing. */
+/** One row: a folder to open, or something the phone can play. */
+data class Entry(val id: String, val title: String, val subtitle: String, val folder: Boolean)
+
+/** A list on screen. [entries] is null while the phone is being asked. */
+data class Screen(
+    val id: String,
+    val title: String,
+    val entries: List<Entry>? = null,
+    val message: String? = null,
+)
+
+/**
+ * A remote for liquidWave on the phone: pick something here, it plays there, and
+ * the watch's own media controls take over. The lists are the ones the phone
+ * builds for Android Auto; only the first screen is fixed here.
+ */
 class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListener {
 
-    private var status by mutableStateOf("Looking for phone…")
-    private var phoneId by mutableStateOf<String?>(null)
+    private val screens = mutableStateListOf(home())
+    private var phoneId: String? = null
+
+    /** Shown over the list while something is being started, or after it failed. */
+    private var status by mutableStateOf<String?>(null)
+    private var starting by mutableStateOf(false)
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val noAnswer = Runnable { fail("No answer from phone") }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text("liquidWave", style = MaterialTheme.typography.titleMedium)
-                    Text(status, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
-                    Button(
-                        enabled = phoneId != null,
-                        onClick = { send("/lw/continue", "Asking phone…") },
-                    ) { Text("Continue") }
+                AppScaffold {
+                    BackHandler(enabled = screens.size > 1 || status != null) { back() }
+                    val holder = rememberSaveableStateHolder()
+                    val screen = screens.last()
+                    val message = status
+                    if (message != null) {
+                        Notice(message, busy = starting)
+                    } else {
+                        // Keyed per screen so going back keeps the scroll position.
+                        holder.SaveableStateProvider("${screens.size}:${screen.id}") { ScreenList(screen) }
+                    }
                 }
+            }
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun ScreenList(screen: Screen) {
+        val listState = rememberTransformingLazyColumnState()
+        ScreenScaffold(scrollState = listState) { padding ->
+            TransformingLazyColumn(state = listState, contentPadding = padding) {
+                item { ListHeader { Text(screen.title) } }
+                val entries = screen.entries
+                when {
+                    screen.message != null -> item {
+                        Text(screen.message, Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                    }
+                    entries == null -> item { CircularProgressIndicator() }
+                    entries.isEmpty() -> item {
+                        Text("Nothing here yet", Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                    }
+                    else -> items(entries.size) { index ->
+                        val entry = entries[index]
+                        Button(
+                            onClick = { choose(entry) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                            secondaryLabel = entry.subtitle.takeIf { it.isNotBlank() }?.let { text ->
+                                { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            },
+                        ) { Text(entry.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+            }
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun Notice(message: String, busy: Boolean) {
+        val listState = rememberTransformingLazyColumnState()
+        ScreenScaffold(scrollState = listState) { padding ->
+            TransformingLazyColumn(state = listState, contentPadding = padding) {
+                if (busy) item { CircularProgressIndicator() }
+                item { Text(message, Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
             }
         }
     }
@@ -56,15 +130,10 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
 
     override fun onPause() {
         Wearable.getMessageClient(this).removeListener(this)
+        handler.removeCallbacks(noAnswer)
+        starting = false
+        status = null
         super.onPause()
-    }
-
-    override fun onMessageReceived(event: MessageEvent) {
-        val text = String(event.data)
-        when (event.path) {
-            "/lw/pong" -> status = "Phone connected (liquidWave $text)"
-            "/lw/result" -> status = text
-        }
     }
 
     private fun findPhone() {
@@ -76,17 +145,120 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
                 if (node == null) {
                     status = "Phone not reachable, or it needs the latest liquidWave"
                 } else {
-                    send("/lw/ping", "Saying hello…")
+                    // A reply may have been missed while the screen was off.
+                    val current = screens.last()
+                    if (current.id != HOME && current.entries == null) load(current.id)
                 }
             }
             .addOnFailureListener { status = "Watch link unavailable" }
     }
 
-    private fun send(path: String, waiting: String) {
-        val node = phoneId ?: return
-        status = waiting
+    private fun choose(entry: Entry) {
+        if (entry.folder) {
+            screens.add(Screen(entry.id, entry.title))
+            load(entry.id)
+        } else {
+            starting = true
+            status = "Starting ${entry.title}"
+            send(PLAY, entry.id)
+        }
+    }
+
+    private fun back() {
+        handler.removeCallbacks(noAnswer)
+        if (status != null) {
+            starting = false
+            status = null
+        } else if (screens.size > 1) {
+            screens.removeAt(screens.lastIndex)
+        }
+    }
+
+    private fun load(id: String) = send(BROWSE, id)
+
+    private fun send(path: String, argument: String) {
+        val node = phoneId ?: return fail("Phone not reachable")
+        handler.removeCallbacks(noAnswer)
+        handler.postDelayed(noAnswer, ANSWER_TIMEOUT_MS)
         Wearable.getMessageClient(this)
-            .sendMessage(node, path, null)
-            .addOnFailureListener { status = "Could not reach phone" }
+            .sendMessage(node, path, argument.toByteArray())
+            .addOnFailureListener { fail("Could not reach phone") }
+    }
+
+    private fun fail(message: String) {
+        handler.removeCallbacks(noAnswer)
+        starting = false
+        status = message
+        // Don't leave a list spinning behind the message.
+        val current = screens.last()
+        if (current.id != HOME && current.entries == null) screens.removeAt(screens.lastIndex)
+    }
+
+    override fun onMessageReceived(event: MessageEvent) {
+        val text = String(event.data)
+        when (event.path) {
+            "/lw/items" -> showItems(text)
+            "/lw/result" -> {
+                handler.removeCallbacks(noAnswer)
+                if (!starting) return
+                starting = false
+                if (text.startsWith("ok:")) {
+                    status = null
+                    openMediaControls()
+                } else {
+                    status = text
+                }
+            }
+        }
+    }
+
+    private fun showItems(json: String) {
+        val reply = runCatching { JSONObject(json) }.getOrNull() ?: return
+        val index = screens.indexOfLast { it.id == reply.optString("parent") }
+        if (index < 0) return
+        handler.removeCallbacks(noAnswer)
+        val items = reply.optJSONArray("items")
+        screens[index] = screens[index].copy(
+            entries = (0 until (items?.length() ?: 0)).map { i ->
+                val item = items!!.getJSONObject(i)
+                Entry(
+                    id = item.getString("id"),
+                    title = item.optString("title"),
+                    subtitle = item.optString("subtitle"),
+                    folder = item.optBoolean("folder"),
+                )
+            },
+            message = reply.optString("error").takeIf { it.isNotBlank() },
+        )
+    }
+
+    /** The watch's built-in player: play, skip, volume, Stop and Up next. */
+    private fun openMediaControls() {
+        runCatching {
+            startActivity(
+                Intent("com.google.android.wearable.action.MEDIA_CONTROLS")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure { status = "Playing on your phone" }
+    }
+
+    private fun home() = Screen(
+        id = HOME,
+        title = "liquidWave",
+        entries = listOf(
+            Entry("auto:continue", "Continue listening", "", folder = false),
+            Entry("auto:recent", "Recent plays", "", folder = true),
+            Entry("auto:playlists", "Playlists", "", folder = true),
+            Entry("auto:mixes", "Sonic Mixes", "", folder = true),
+            Entry("auto:stations", "Stations", "", folder = true),
+            Entry("auto:audiobooks", "Audiobooks", "", folder = true),
+        ),
+    )
+
+    private companion object {
+        const val HOME = "home"
+        const val BROWSE = "/lw/browse"
+        const val PLAY = "/lw/play"
+        const val ANSWER_TIMEOUT_MS = 25_000L
     }
 }
