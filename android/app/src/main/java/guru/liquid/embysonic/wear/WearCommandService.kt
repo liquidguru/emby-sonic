@@ -51,6 +51,7 @@ class WearCommandService : WearableListenerService() {
             PATH_PING -> reply(event, PATH_PONG, BuildConfig.VERSION_NAME)
             PATH_BROWSE -> reply(event, PATH_ITEMS, browse(argument))
             PATH_PLAY -> reply(event, PATH_RESULT, play(argument))
+            PATH_NOW -> reply(event, PATH_PLAYING, nowPlaying())
         }
     }
 
@@ -75,6 +76,17 @@ class WearCommandService : WearableListenerService() {
             }
         }.onFailure { out.put("error", "Phone couldn't load this list") }
         return out.toString()
+    }
+
+    /** {"title", "artist", "playing"} for whatever is loaded, or {} if nothing is. */
+    private fun nowPlaying(): String {
+        val state = playback.state.value
+        val track = state.currentTrack ?: return "{}"
+        return JSONObject()
+            .put("title", track.title)
+            .put("artist", track.artist.orEmpty())
+            .put("playing", state.isPlaying)
+            .toString()
     }
 
     /** "ok:<title>" once music is playing, otherwise a message to show. */
@@ -136,6 +148,8 @@ class WearCommandService : WearableListenerService() {
         const val PATH_ITEMS = "/lw/items"
         const val PATH_PLAY = "/lw/play"
         const val PATH_RESULT = "/lw/result"
+        const val PATH_NOW = "/lw/now"
+        const val PATH_PLAYING = "/lw/playing"
         const val MAX_ITEMS = 200
         const val START_CHECKS = 20
         const val START_CHECK_MS = 500L

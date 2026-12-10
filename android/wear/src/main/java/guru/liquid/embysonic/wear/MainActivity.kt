@@ -45,6 +45,9 @@ data class Screen(
     val message: String? = null,
 )
 
+/** What the phone has loaded, however it was started. */
+data class NowPlaying(val title: String, val artist: String, val playing: Boolean)
+
 /**
  * A remote for liquidWave on the phone: pick something here, it plays there, and
  * the watch's own media controls take over. The lists are the ones the phone
@@ -58,6 +61,8 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
     /** Shown over the list while something is being started, or after it failed. */
     private var status by mutableStateOf<String?>(null)
     private var starting by mutableStateOf(false)
+    private var nowPlaying by mutableStateOf<NowPlaying?>(null)
+    private var continueWhenReady = false
 
     /** Scroll position of each open list, so going back lands where you were. */
     private val listStates = mutableMapOf<String, ScalingLazyListState>()
@@ -65,8 +70,19 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
     private val handler = Handler(Looper.getMainLooper())
     private val noAnswer = Runnable { fail("No answer from phone") }
 
+    /** Keeps the Now playing row current while the app is on screen. */
+    private val askNowPlaying = object : Runnable {
+        override fun run() {
+            phoneId?.let {
+                Wearable.getMessageClient(this@MainActivity).sendMessage(it, NOW, ByteArray(0))
+            }
+            handler.postDelayed(this, NOW_REFRESH_MS)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) takeTileRequest(intent)
         setContent {
             MaterialTheme {
                 AppScaffold {
@@ -86,6 +102,21 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeTileRequest(intent)
+    }
+
+    /** The tile's Continue button opens the app and asks for this straight away. */
+    private fun takeTileRequest(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_CONTINUE, false) != true) return
+        intent.removeExtra(EXTRA_CONTINUE)
+        while (screens.size > 1) screens.removeAt(screens.lastIndex)
+        continueWhenReady = true
+        starting = true
+        status = "Continue listening"
+    }
+
     @androidx.compose.runtime.Composable
     private fun ScreenList(screen: Screen, listState: ScalingLazyListState) {
         ScreenScaffold(scrollState = listState) { padding ->
@@ -95,6 +126,8 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
                 contentPadding = padding,
             ) {
                 item { ListHeader { Text(screen.title) } }
+                val current = nowPlaying.takeIf { screen.id == HOME }
+                if (current != null) item { NowPlayingButton(current) }
                 val entries = screen.entries
                 when {
                     screen.message != null -> item {
@@ -121,6 +154,18 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
     }
 
     @androidx.compose.runtime.Composable
+    private fun NowPlayingButton(current: NowPlaying) {
+        Button(
+            onClick = { openMediaControls() },
+            modifier = Modifier.fillMaxWidth(),
+            secondaryLabel = {
+                val detail = listOf(current.title, current.artist).filter { it.isNotBlank() }
+                Text(detail.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            },
+        ) { Text(if (current.playing) "Now playing" else "Paused") }
+    }
+
+    @androidx.compose.runtime.Composable
     private fun Notice(message: String, busy: Boolean) {
         val listState = rememberScalingLazyListState()
         ScreenScaffold(scrollState = listState) { padding ->
@@ -144,6 +189,7 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
     override fun onPause() {
         Wearable.getMessageClient(this).removeListener(this)
         handler.removeCallbacks(noAnswer)
+        handler.removeCallbacks(askNowPlaying)
         starting = false
         status = null
         super.onPause()
@@ -156,8 +202,15 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
                 val node = info.nodes.firstOrNull { it.isNearby } ?: info.nodes.firstOrNull()
                 phoneId = node?.id
                 if (node == null) {
+                    nowPlaying = null
                     status = "Phone not reachable, or it needs the latest liquidWave"
                 } else {
+                    handler.removeCallbacks(askNowPlaying)
+                    askNowPlaying.run()
+                    if (continueWhenReady) {
+                        continueWhenReady = false
+                        choose(Entry("auto:continue", "Continue listening", "", folder = false))
+                    }
                     // A reply may have been missed while the screen was off.
                     val current = screens.last()
                     if (current.id != HOME && current.entries == null) load(current.id)
@@ -212,6 +265,7 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
         val text = String(event.data)
         when (event.path) {
             "/lw/items" -> showItems(text)
+            "/lw/playing" -> showNowPlaying(text)
             "/lw/result" -> {
                 handler.removeCallbacks(noAnswer)
                 if (!starting) return
@@ -223,6 +277,16 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
                     status = text
                 }
             }
+        }
+    }
+
+    private fun showNowPlaying(json: String) {
+        val reply = runCatching { JSONObject(json) }.getOrNull() ?: return
+        val title = reply.optString("title")
+        nowPlaying = if (title.isBlank()) {
+            null
+        } else {
+            NowPlaying(title, reply.optString("artist"), reply.optBoolean("playing"))
         }
     }
 
@@ -269,10 +333,13 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
         ),
     )
 
-    private companion object {
-        const val HOME = "home"
-        const val BROWSE = "/lw/browse"
-        const val PLAY = "/lw/play"
-        const val ANSWER_TIMEOUT_MS = 25_000L
+    companion object {
+        const val EXTRA_CONTINUE = "continue"
+        private const val HOME = "home"
+        private const val BROWSE = "/lw/browse"
+        private const val PLAY = "/lw/play"
+        private const val NOW = "/lw/now"
+        private const val NOW_REFRESH_MS = 5_000L
+        private const val ANSWER_TIMEOUT_MS = 25_000L
     }
 }
