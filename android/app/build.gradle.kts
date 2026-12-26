@@ -23,8 +23,8 @@ android {
         applicationId = "guru.liquid.embysonic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 51
-        versionName = "1.1.0"
+        versionCode = 52
+        versionName = "1.1.1"
         vectorDrawables { useSupportLibrary = true }
     }
 
