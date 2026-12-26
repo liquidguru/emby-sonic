@@ -229,6 +229,9 @@ class PlaybackController @Inject constructor(
     @Volatile
     private var fadePlayerReady = false
     private var crossfadeArmedIndex = -1
+    // The blend end the armed helper was positioned for. Kept until the blend is
+    // over or cancelled, so edges arriving meanwhile can't shift the fire time.
+    private var crossfadeArmedBlendEndMs = 0L
     private var crossfadeTargetIndex = -1
     // Log a transcode-skip once per queue index, not every poll.
     private var transcodeSkipLoggedIndex = -1
@@ -316,6 +319,21 @@ class PlaybackController @Inject constructor(
     private val edgesByTrackId = mutableMapOf<String, TrackEdgesDto>()
     @Volatile
     private var trimEdgesEnabled = true
+
+    // Loudness and edges come from one coordinator call. A queue restored after
+    // the process was killed starts with neither (restoreSession stays off the
+    // network), and a failed fetch leaves gaps too, so ensurePlaybackData() fills
+    // them in while music is playing.
+    private val playbackDataAnswered = mutableSetOf<String>()  // the server replied, even if it had no data
+    private val playbackDataInFlight = mutableSetOf<String>()
+    private var playbackDataCheckedQueue: List<PlaybackTrack>? = null
+    private var playbackDataFailures = 0
+    private var playbackDataRetryAtMs = 0L
+    // A track whose edges arrived too late to plan its blend on; it keeps the full duration.
+    private var lateEdgesTrackId: String? = null
+    // Loudness arrived during a blend; applied once the blend is over.
+    private var normalizationPending = false
+    private var normalizationRampJob: Job? = null
 
     // How many upcoming tracks to pre-cache; driven by the user setting (collected
     // in init). The prefetch cache keeps this many (plus headroom) so a larger
@@ -496,6 +514,7 @@ class PlaybackController @Inject constructor(
                 if (!active) return@collectLatest
                 if (isCasting) return@collectLatest
                 while (isActive) {
+                    ensurePlaybackData()
                     maybeStartCrossfade()
                     delay(CROSSFADE_POLL_MS)
                 }
@@ -2474,12 +2493,13 @@ class PlaybackController @Inject constructor(
         // Anchor the blend on where the music actually ENDS, not the file's
         // nominal end — otherwise a mastered fade-out means the blend spends
         // its window mixing near-silence (the "lull" at transitions, #38).
-        val blendEnd = blendEndMs(current.id, duration)
+        val blendEnd = if (crossfadeArmed) crossfadeArmedBlendEndMs else blendEndMs(current.id, duration)
         val tailFromMs = (blendEnd - crossfadeMs).coerceAtLeast(0)
         val remaining = blendEnd - player.currentPosition.coerceAtLeast(0)
 
         if (!crossfadeArmed && remaining in 1..(crossfadeMs + CROSSFADE_PRELOAD_MS)) {
             armCrossfade(current, tailFromMs, index)
+            crossfadeArmedBlendEndMs = blendEnd
         }
         if (!crossfadeArmed || crossfadeArmedIndex != index || crossfadeFireJob != null) return
         val helperHasTailBuffered = fadePlayerReady &&
@@ -2534,7 +2554,7 @@ class PlaybackController @Inject constructor(
     }
 
     private fun blendEndMs(trackId: String, duration: Long): Long {
-        if (!trimEdgesEnabled) return duration
+        if (!trimEdgesEnabled || trackId == lateEdgesTrackId) return duration
         val end = edgesByTrackId[trackId]?.endMs ?: return duration
         // Never blend past the file, and ignore a degenerate value that would
         // leave no room for the blend.
@@ -2884,25 +2904,112 @@ class PlaybackController @Inject constructor(
 
     /** Apply the primary player's gain for [trackId] (called on each track change). */
     private fun applyNormalizationGain(trackId: String) {
+        normalizationRampJob?.cancel()
+        normalizationPending = false
         lastNormalizedTrackId = trackId
         mainGain.gain = normalizationGainFor(trackId)
     }
 
-    /** Fetch loudness for a queue's tracks (best-effort; no coordinator → no-op). */
+    /**
+     * Apply loudness that arrived while its track was already loaded. Eased in
+     * when audible, so the level doesn't jump mid-song, and held back during a
+     * blend, where the two players' gains are being managed already.
+     */
+    private fun applyLateNormalizationGain() {
+        if (crossfadeInProgress) {
+            normalizationPending = true
+            return
+        }
+        normalizationPending = false
+        val trackId = lastReportedState.currentTrack?.id ?: return
+        // An armed helper holds this same track, still muted: keep its level matched.
+        if (crossfadeArmed) fadeGain.gain = normalizationGainFor(trackId)
+        if (!player.isPlaying) {
+            applyNormalizationGain(trackId)
+            return
+        }
+        normalizationRampJob?.cancel()
+        lastNormalizedTrackId = trackId
+        val from = mainGain.gain
+        normalizationRampJob = scope.launch {
+            for (step in 1..NORMALIZATION_RAMP_STEPS) {
+                val f = step.toFloat() / NORMALIZATION_RAMP_STEPS
+                mainGain.gain = from + (normalizationGainFor(trackId) - from) * f
+                delay(NORMALIZATION_RAMP_STEP_MS)
+            }
+        }
+    }
+
+    /**
+     * Polled while playing: fetch loudness/edges for any queued track the
+     * coordinator hasn't answered for yet, backing off after failures.
+     */
+    private fun ensurePlaybackData() {
+        if (normalizationPending && !crossfadeInProgress) applyLateNormalizationGain()
+        val current = queue
+        if (current === playbackDataCheckedQueue) return
+        if (playbackDataInFlight.isNotEmpty()) return
+        if (SystemClock.elapsedRealtime() < playbackDataRetryAtMs) return
+        if (settings.snapshot().coordinatorUrl.isNullOrBlank()) return
+        val missing = current.map { it.id }.filter { it !in playbackDataAnswered }
+        if (missing.isEmpty()) {
+            playbackDataCheckedQueue = current
+        } else {
+            fetchLoudness(missing)
+        }
+    }
+
+    /** Fetch loudness and edges for a queue's tracks (best-effort; no coordinator → no-op). */
     private fun fetchLoudness(ids: List<String>) {
-        val unknown = ids.filter { it !in lufsByTrackId }.distinct()
+        // Either value can be missing on its own, so having one isn't enough to skip a track.
+        val unknown = ids
+            .filter { (it !in lufsByTrackId || it !in edgesByTrackId) && it !in playbackDataInFlight }
+            .distinct()
+        playbackDataAnswered.addAll(ids.filter { it in lufsByTrackId && it in edgesByTrackId })
         if (unknown.isEmpty()) return
+        playbackDataInFlight.addAll(unknown)
         scope.launch {
-            val response = runCatching { coordinator.loudness(LoudnessRequestDto(unknown)) }.getOrNull()
-                ?: return@launch
+            val result = runCatching { coordinator.loudness(LoudnessRequestDto(unknown)) }
+            playbackDataInFlight.removeAll(unknown.toSet())
+            val response = result.getOrElse { error ->
+                val wait = (PLAYBACK_DATA_RETRY_MS shl playbackDataFailures.coerceAtMost(5))
+                    .coerceAtMost(PLAYBACK_DATA_RETRY_MAX_MS)
+                playbackDataFailures++
+                playbackDataRetryAtMs = SystemClock.elapsedRealtime() + wait
+                // Type only: messages can carry the server address.
+                Log.w(TAG, "Loudness/edges fetch failed (${error.javaClass.simpleName}); retry in ${wait}ms")
+                return@launch
+            }
+            playbackDataFailures = 0
+            playbackDataRetryAtMs = 0L
+            playbackDataAnswered.addAll(unknown)
+            Log.d(
+                TAG,
+                "Loudness/edges fetched: asked=${unknown.size} loudness=${response.loudness.size} " +
+                    "edges=${response.edges.size}",
+            )
             // One call returns both loudness (volume normalisation) and edges
             // (crossfade trimming); either map may be empty independently, so
             // don't bail early on one being absent.
             lufsByTrackId.putAll(response.loudness)
+            markLateEdges(response.edges)
             edgesByTrackId.putAll(response.edges)
             // Re-apply for whatever is playing now that its loudness may be known.
-            lastReportedState.currentTrack?.let { applyNormalizationGain(it.id) }
+            applyLateNormalizationGain()
         }
+    }
+
+    /**
+     * If the playing track is already at (or almost at) the blend point its new
+     * edges imply, there's no time to buffer the helper there: blending on them
+     * would replay audio already heard. Leave that one track on its full duration.
+     */
+    private fun markLateEdges(edges: Map<String, TrackEdgesDto>) {
+        val trackId = lastReportedState.currentTrack?.id ?: return
+        val end = edges[trackId]?.endMs ?: return
+        val crossfadeMs = settings.snapshot().crossfadeDurationMs.toLong()
+        val untilBlend = end - crossfadeMs - player.currentPosition
+        lateEdgesTrackId = trackId.takeIf { untilBlend < CROSSFADE_FIRE_LEAD_MS + LATE_EDGES_MARGIN_MS }
     }
 
     private fun reportStarted(track: PlaybackTrack, positionMs: Long, index: Int) {
@@ -3103,6 +3210,14 @@ class PlaybackController @Inject constructor(
         const val NORMALIZATION_TARGET_LUFS = -14.0
         const val NORMALIZATION_MIN_GAIN_DB = -15.0
         const val NORMALIZATION_MAX_GAIN_DB = 6.0
+        // Easing for loudness that arrives mid-song (1s in total).
+        const val NORMALIZATION_RAMP_STEPS = 20
+        const val NORMALIZATION_RAMP_STEP_MS = 50L
+        // Retry backoff for the loudness/edges fetch: 10s, doubling to 5 min.
+        const val PLAYBACK_DATA_RETRY_MS = 10_000L
+        const val PLAYBACK_DATA_RETRY_MAX_MS = 300_000L
+        // Buffering time the helper needs, on top of the fire lead, to use new edges.
+        const val LATE_EDGES_MARGIN_MS = 2_000L
         const val PROGRESS_REPORT_INTERVAL_MS = 3_000L
         const val RESUME_MIN_POSITION_MS = 5_000L
         const val RESUME_END_PADDING_MS = 5_000L
