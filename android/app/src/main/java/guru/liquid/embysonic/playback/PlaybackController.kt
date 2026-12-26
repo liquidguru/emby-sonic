@@ -3119,8 +3119,8 @@ class PlaybackController @Inject constructor(
         // start the muted helper on time; kept short so playback stalls can't
         // accrue much drift between scheduling and firing (re-checked anyway).
         // How far ahead of the blend the fire is scheduled. Must exceed the
-        // preroll + start latency so phase 1 can start the helper on time.
-        const val CROSSFADE_FIRE_LEAD_MS = 1_800L
+        // preroll + HELPER_LATENCY_MAX_MS so phase 1 can start the helper on time.
+        const val CROSSFADE_FIRE_LEAD_MS = 3_000L
         // Muted helper run-up before the blend point, warming its AudioTrack so
         // the swap has no cold-start hole. Must stay under CROSSFADE_FIRE_LEAD_MS
         // with room for helperStartLatencyMs on top.
@@ -3129,7 +3129,10 @@ class PlaybackController @Inject constructor(
         // — measured at ~110-190ms on a Pixel 8 Pro — then learned per session.
         const val HELPER_START_LATENCY_INITIAL_MS = 120L
         const val HELPER_LATENCY_SMOOTHING = 0.6      // favour the new reading, but damp noise
-        const val HELPER_LATENCY_MAX_MS = 600L        // a wild reading must not break later blends
+        // A wild reading must not break later blends, but this has to clear real
+        // Bluetooth latency: a headset needing ~1000ms sat pinned at the old 600ms
+        // cap, so every blend replayed the last ~400ms of the outgoing track.
+        const val HELPER_LATENCY_MAX_MS = 1_500L
         // Length of the equal-power handoff swap from primary to helper.
         const val CROSSFADE_SWAP_MS = 100L
         // Only skip an incoming track's intro if it's worth a seek — trimming a
