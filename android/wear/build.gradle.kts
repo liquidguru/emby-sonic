@@ -20,8 +20,8 @@ android {
         targetSdk = 36
         // Play needs every bundle in a release to have its own version code, so
         // the watch counts in its own range, above anything the phone will reach.
-        versionCode = 1000001
-        versionName = "1.1.0"
+        versionCode = 1000002
+        versionName = "1.1.2"
     }
 
     signingConfigs {
