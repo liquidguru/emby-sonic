@@ -1,12 +1,16 @@
 package guru.liquid.embysonic.wear
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.getValue
@@ -80,9 +84,27 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
         }
     }
 
+    private val askForNotifications =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            startedTitle?.let { showStarted(it) }
+        }
+
+    /** What was just started, while the permission question is in front of it. */
+    private var startedTitle: String? = null
+    private var askedForNotifications = false
+
+    /** Answers from the phone can arrive after the app has left the screen. */
+    private var onScreen = false
+
+    /** "Not playing" answers in a row: a single one may just be a rebuffer. */
+    private var quietAnswers = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) takeTileRequest(intent)
+        if (savedInstanceState == null) {
+            takeWatchFaceTap(intent)
+            takeTileRequest(intent)
+        }
         setContent {
             MaterialTheme {
                 AppScaffold {
@@ -104,7 +126,37 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        takeWatchFaceTap(intent)
         takeTileRequest(intent)
+    }
+
+    /**
+     * The icon on the watch face: straight to pause and skip, with our own first
+     * screen, and its Now playing row, left behind them.
+     */
+    private fun takeWatchFaceTap(intent: Intent?) {
+        if (intent?.action != ACTION_NOW_PLAYING) return
+        while (screens.size > 1) screens.removeAt(screens.lastIndex)
+        openMediaControls()
+    }
+
+    /**
+     * Without this permission the watch hides the icon that leads back here. Asked
+     * once music is playing, however it was started. True if the question is up.
+     */
+    private fun askToShowPlaying(): Boolean {
+        if (askedForNotifications || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return false
+        askedForNotifications = true
+        askForNotifications.launch(permission)
+        return true
+    }
+
+    private fun showStarted(title: String) {
+        startedTitle = null
+        PlayingActivity.update(this, PhoneState(title, "", playing = true))
+        openMediaControls()
     }
 
     /** The tile's Continue button opens the app and asks for this straight away. */
@@ -182,11 +234,13 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
 
     override fun onResume() {
         super.onResume()
+        onScreen = true
         Wearable.getMessageClient(this).addListener(this)
         findPhone()
     }
 
     override fun onPause() {
+        onScreen = false
         Wearable.getMessageClient(this).removeListener(this)
         handler.removeCallbacks(noAnswer)
         handler.removeCallbacks(askNowPlaying)
@@ -199,6 +253,7 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
         Wearable.getCapabilityClient(this)
             .getCapability("liquidwave_phone", CapabilityClient.FILTER_REACHABLE)
             .addOnSuccessListener { info ->
+                if (!onScreen) return@addOnSuccessListener
                 val node = info.nodes.firstOrNull { it.isNearby } ?: info.nodes.firstOrNull()
                 phoneId = node?.id
                 if (node == null) {
@@ -272,7 +327,8 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
                 starting = false
                 if (text.startsWith("ok:")) {
                     status = null
-                    openMediaControls()
+                    startedTitle = text.removePrefix("ok:")
+                    if (!askToShowPlaying()) showStarted(text.removePrefix("ok:"))
                 } else {
                     status = text
                 }
@@ -287,6 +343,13 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
             null
         } else {
             NowPlaying(title, reply.optString("artist"), reply.optBoolean("playing"))
+        }
+        if (reply.optBoolean("playing")) {
+            quietAnswers = 0
+            askToShowPlaying()
+            PlayingActivity.update(this, PhoneState(title, reply.optString("artist"), playing = true))
+        } else if (++quietAnswers >= 2) {
+            PlayingActivity.update(this, PhoneState(title, reply.optString("artist"), playing = false))
         }
     }
 
@@ -335,6 +398,7 @@ class MainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListene
 
     companion object {
         const val EXTRA_CONTINUE = "continue"
+        const val ACTION_NOW_PLAYING = "guru.liquid.embysonic.wear.NOW_PLAYING"
         private const val HOME = "home"
         private const val BROWSE = "/lw/browse"
         private const val PLAY = "/lw/play"

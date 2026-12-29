@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The logo's wave, in one colour for the watch face. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="200"
+    android:viewportHeight="200">
+    <group android:translateX="-34" android:translateY="-33">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M42,105 C55,77 72,70 84,111 C91,137 96,161 107,162 C119,163 125,127 134,110 C142,94 150,94 157,111 C166,136 170,158 181,158 C192,158 199,116 215,93 C220,86 231,93 226,102 C208,133 201,187 178,188 C154,189 149,150 140,126 C132,151 124,189 106,189 C84,189 78,151 70,124 C63,99 57,99 51,113 C48,120 38,113 42,105 Z" />
+    </group>
+</vector>

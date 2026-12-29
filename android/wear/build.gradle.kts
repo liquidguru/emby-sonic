@@ -93,5 +93,12 @@ dependencies {
     implementation(libs.wear.tiles)
     implementation(libs.wear.protolayout)
     implementation(libs.wear.protolayout.material3)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.wear.ongoing)
     implementation(libs.guava)
+    constraints {
+        implementation(libs.androidx.fragment) {
+            because("play-services brings in 1.1.0, which Play reports as outdated")
+        }
+    }
 }

@@ -38,6 +38,7 @@ import guru.liquid.embysonic.data.emby.resumeStartItem
 import guru.liquid.embysonic.data.recent.RecentPlay
 import guru.liquid.embysonic.data.recent.RecentPlaysRepository
 import guru.liquid.embysonic.data.settings.SettingsRepository
+import guru.liquid.embysonic.wear.WatchStatePublisher
 import guru.liquid.embysonic.MainActivity
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +88,7 @@ class SonicPlaybackService : MediaLibraryService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var foregroundWatchdogPending = false
     private var castKeeperJob: Job? = null
+    private var watchState: WatchStatePublisher? = null
 
     /**
      * Android kills the process with an ANR when a `startForegroundService()` call
@@ -268,6 +270,9 @@ class SonicPlaybackService : MediaLibraryService() {
                     if (casting) startCastForegroundKeeper() else stopCastForegroundKeeper()
                 }
         }
+        val watch = WatchStatePublisher(this, playback)
+        watchState = watch
+        serviceScope.launch { watch.run() }
     }
 
     /**
@@ -311,6 +316,8 @@ class SonicPlaybackService : MediaLibraryService() {
         sessionPlayer = null
         remoteVolumePlayer = null
         serviceScope.cancel()
+        watchState?.stopped()
+        watchState = null
         super.onDestroy()
     }
 
