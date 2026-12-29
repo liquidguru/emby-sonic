@@ -140,10 +140,11 @@ object PlayingActivity {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val song = state.title.ifBlank { "Playing on your phone" }
-        val line = if (state.playing) song else "Paused · $song"
+        // On the watch face a symbol says paused: the word would crowd out the song.
+        val icon = if (state.playing) R.drawable.ic_stat_playing else R.drawable.ic_stat_paused
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_playing)
-            .setContentTitle(line)
+            .setContentTitle(if (state.playing) song else "Paused · $song")
             .setContentText(state.artist)
             .setContentIntent(open)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
@@ -161,9 +162,9 @@ object PlayingActivity {
                 },
             )
         OngoingActivity.Builder(context, ID, notification)
-            .setStaticIcon(R.drawable.ic_stat_playing)
+            .setStaticIcon(icon)
             .setTouchIntent(open)
-            .setStatus(Status.Builder().addTemplate("#line#").addPart("line", Status.TextPart(line)).build())
+            .setStatus(Status.Builder().addTemplate("#song#").addPart("song", Status.TextPart(song)).build())
             .build()
             .apply(context)
         manager.notify(ID, notification.build())

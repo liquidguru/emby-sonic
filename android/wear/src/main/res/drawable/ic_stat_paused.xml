@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Takes the logo's place on the watch face while the phone is paused. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7,4h2a1,1 0,0 1,1 1v14a1,1 0,0 1,-1 1h-2a1,1 0,0 1,-1 -1v-14a1,1 0,0 1,1 -1z M15,4h2a1,1 0,0 1,1 1v14a1,1 0,0 1,-1 1h-2a1,1 0,0 1,-1 -1v-14a1,1 0,0 1,1 -1z" />
+</vector>
